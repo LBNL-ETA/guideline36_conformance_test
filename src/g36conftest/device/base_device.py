@@ -7,7 +7,7 @@ ensuring consistent interaction patterns between test scripts and different devi
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-
+from ..Test import logger
 
 @dataclass
 class Point:
@@ -287,4 +287,4 @@ class BaseDevice(ABC):
             try:
                 self.set_single_point(point_name, value)
             except Exception as e:
-                print(f"Error setting {point_name}: {e}")
+                logger.error(f"Error setting {point_name}: {e}")

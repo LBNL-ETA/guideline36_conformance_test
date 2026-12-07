@@ -15,7 +15,6 @@ import sys
 from pathlib import Path
 from typing import Optional
 
-
 def _main_py() -> str:
     return str((Path(__file__).parent / "main.py").resolve())
 

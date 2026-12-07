@@ -9,6 +9,7 @@ dependencies = [
     "numpy",
     "openpyxl",
     'pint', "pyfmi",
+    'loguru'
 ]
 
 [project.optional-dependencies] # (not dep group)
