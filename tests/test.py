@@ -24,6 +24,9 @@ def gtest(request):
     from yaml import safe_load as load
     ct = load(open(global_config_tmpl))
     ct['test_type'] = test_type
+    # disable viz b/c test should not be interrupted by viz app
+    if 'viz' in ct:
+        ct['viz']['enabled'] = False
     from yaml import dump
     dump(ct, open(pth, 'w'), indent=4)
 
