@@ -1,13 +1,17 @@
 import pandas as pd
 import re
 from pathlib import Path
-from datetime import datetime
-import math
-import time
 from .utils.config_loader import load_config
 from .conversion.units import convert
 from .conversion.state import convert as _
 _convert_state = staticmethod(_); del _
+
+from loguru import logger
+logger.remove()  # Remove the default handler
+#logger.debug("Debug details")
+#logger.info("App started")
+#logger.warning("not ideal")
+#logger.error("Something went wrong")
 
 
 class Test:
@@ -60,6 +64,18 @@ class Test:
         # Initiate Device
         self.device_config = self.config["device"]
         device_type = self.device_config['type']
+
+        import sys
+        if 'logging' in self.config:
+            logger.add(sys.stderr, level=self.config['logging']['level'])
+            if 'save_to_file' in self.config['logging']:
+                if self.config['logging']['save_to_file'] == True:
+                    _ = self.test_base_dir / self.test_type
+                    _ = Path(str(_)+'.log')
+                    if _.exists(): _.unlink()
+                    logger.add(_, level=self.config['logging']['level'])
+                    del _
+
         
         # Import and instantiate appropriate device class
         if device_type == 'simulation':
@@ -277,8 +293,7 @@ class Test:
     def print_points(self, to_csv=False, name=None):
         points = self.read_points()
         for k in sorted(points):
-            print("%s: %s" % (k, str(points[k])))
-        print()
+            logger.debug("%s: %s" % (k, str(points[k])))
 
         if to_csv:
             # Create output directory if it doesn't exist
@@ -319,34 +334,33 @@ class Test:
         
         for i in range(1, self.ip.shape[0]):
             self.current_step = i
-            print("starting step %d"%i)
+            logger.info("starting step %d"%i)
 
             ip = self.ip.iloc[i].to_dict()
             cond = self.cond.iloc[i]
             expected_op = self.op.iloc[i].to_dict()
 
             self.set_values(variable_value_dict=ip)
-            print("Successfully set input values=================================")
-            print()
+            logger.info("Successfully set input values=================================")
 
             step_start_time = self.controller.get_current_time()
 
             self.test_conditions(condition=cond, st=step_start_time, to_csv=to_csv, name=name)
             
-            print("Conditions met. Current values = ")
+            logger.info("Conditions met. Current values = ")
             self.print_points(to_csv=to_csv, name=name)
 
             actual_outputs = self.get_current_variable_values(variable_list=self.op.columns.values)
             self.step_outputs[self.current_step] = actual_outputs
 
             if i > 1:
-                print("Checking if outputs match the expected values")
+                logger.info("Checking if outputs match the expected values")
                 assertion_op = self.assert_output(expected_op_dict = expected_op, actual_output_dict=actual_outputs, acceptable_bounds_dict = output_acceptable_bounds)
                 if not assertion_op:
                     end_time = self.controller.get_current_time()
                     time_elapsed = round((end_time - start_time)/60, 2)
                     label = self.step_labels[i-1] if i-1 < len(self.step_labels) else f"step{i}"
-                    print("Test failed at test step %s! Total time = %f minutes"%(self._get_step_label(i), round(time_elapsed, 2)))
+                    logger.debug("Test failed at test step %s! Total time = %f minutes"%(self._get_step_label(i), round(time_elapsed, 2)))
                     self.save_test_times(to_csv=to_csv, name=name, step=-1, st=start_time, et=end_time,
                                          duration=time_elapsed)
                     Ramp.destroy_all()
@@ -355,20 +369,20 @@ class Test:
                     return
                 step_end_time = self.controller.get_current_time()
                 step_time_elapsed = round((step_end_time - step_start_time)/60, 2)
-                print("Passed %s; Time taken for this step = %f minutes"%(self._get_step_label(i), round(step_time_elapsed, 2)))
+                logger.debug("Passed %s; Time taken for this step = %f minutes"%(self._get_step_label(i), round(step_time_elapsed, 2)))
                 Ramp.destroy_all()
                 Periodic.destroy_all()
                 self.save_test_times(to_csv=to_csv, name=name, step=i, st=step_start_time, et=step_end_time, duration=step_time_elapsed)
 
             else:
-                print("not checking first step values")
+                logger.info("not checking first step values")
                 Ramp.destroy_all()
                 Periodic.destroy_all()
-            print("moving to the next step")
-            print()
+            logger.info("moving to the next step")
+
         end_time = self.controller.get_current_time()
         time_elapsed = round((end_time - start_time) / 60, 2)
-        print("Controller passed the test successfully! Total time = %f minutes"%round(time_elapsed, 2))
+        logger.info("Controller passed the test successfully! Total time = %f minutes"%round(time_elapsed, 2))
         
         self.save_test_times(to_csv=to_csv, name=name, step=999, st=start_time, et=end_time,
                              duration=time_elapsed)
@@ -430,15 +444,14 @@ class Test:
                 # TODO: handle units == 'percent'
                 value_to_set = val
             var_name_in_test = self.point_properties.loc[key].name_in_test
-            print("Setting input %s to %s"%(var_name_in_test, value_to_set))
+            logger.debug("Setting input %s to %s"%(var_name_in_test, value_to_set))
             # Convert value to device units and set in device
             point = self.controller.get_point(key)
             value_to_set = self.convert_test_to_device(value_to_set, point)
             self.controller.set_single_point(key, value_to_set)
 
-    def test_conditions(self, condition, st, sleep_interval=None, verbose=False, to_csv=False, name=None):
-
-        print("step = %s " % self._get_step_label(self.current_step))
+    def test_conditions(self, condition, st, sleep_interval=None, to_csv=False, name=None):
+        logger.debug("step = %s " % self._get_step_label(self.current_step))
         device_type = self.controller.get_type()
         current_time = self.controller.get_current_time()
         last_print = None
@@ -457,7 +470,7 @@ class Test:
                     point = self.controller.get_point(obj.variable)
                     value_to_set = self.convert_test_to_device(obj.computed_value, point)
                     self.controller.set_single_point(obj.variable, value_to_set)
-                    print('In Top RAMP for {0}: seconds since start is {1}, setting value to {2}'.format(point.name, seconds_since_start, value_to_set))
+                    logger.debug('In Top RAMP for {0}: seconds since start is {1}, setting value to {2}'.format(point.name, seconds_since_start, value_to_set))
             for obj in Periodic.instances:
                 if obj.params['periodic_step']:
                     obj.compute_value(seconds_since_start)
@@ -470,8 +483,7 @@ class Test:
             # Save point values
             self.print_points(to_csv=to_csv, name=name)
 
-            if verbose:
-                print("current time = %f, wait until %f" % (current_time - st, condition['ClockTime']))
+            logger.debug("current time = %f, wait until %f" % (current_time - st, condition['ClockTime']))
 
             # Check if variable condition met to end test step
             if pd.notna(condition['VariableName']):
@@ -508,8 +520,7 @@ class Test:
                 actual_output_variable_value = self.convert_device_to_test(actual_output_variable_value, point)
                 # If condition met, end test step
                 if self.evaluate_boolean_expression(operator=operator, actual_value=actual_output_variable_value, expected_value=output_value_to_check):
-                    print("condition satisfied, variable %s value %f %s condition value %f"%(output_variable_to_check, actual_output_variable_value, operator, output_value_to_check))
-                    print()
+                    logger.debug("condition satisfied, variable %s value %f %s condition value %f"%(output_variable_to_check, actual_output_variable_value, operator, output_value_to_check))
 
                     return
             # If time and variable conditions not met to end test step, wait and advance time
@@ -520,7 +531,7 @@ class Test:
                 self.controller.wait(wait_duration) 
                 current_time = self.controller.get_current_time()  
             else:
-                print('In test step {0}, {1} ({2}) seconds since start of step.'.format(self._get_step_label(self.current_step), seconds_since_start, seconds_since_start_exact))
+                logger.debug('In test step {0}, {1} ({2}) seconds since start of step.'.format(self._get_step_label(self.current_step), seconds_since_start, seconds_since_start_exact))
                 if pause_time is not None:
                     current_time = self.controller.get_current_time()
                     wait_duration = 10 - (current_time - st)%10
@@ -539,7 +550,7 @@ class Test:
                     if last_print == None or last_print != seconds_since_start/60:
                         last_print = seconds_since_start/60
                         label = self.step_labels[self.current_step-1] if self.current_step-1 < len(self.step_labels) else f"step{self.current_step}"
-                        print("Completed minute %d of %s of the test; Current values="%(seconds_since_start/60, self._get_step_label(self.current_step)))
+                        logger.debug("Completed minute %d of %s of the test; Current values="%(seconds_since_start/60, self._get_step_label(self.current_step)))
                         self.print_points(to_csv=to_csv, name=name)
             
         # If time condition met, end test step
@@ -554,7 +565,7 @@ class Test:
                 point = self.controller.get_point(obj.variable)
                 value_to_set = self.convert_test_to_device(obj.computed_value, point)
                 self.controller.set_single_point(obj.variable, value_to_set)   
-                print('In Bottom RAMP for {0}: seconds since start is {1}, setting value to {2}'.format(point.name, seconds_since_start, value_to_set))   
+                logger.debug('In Bottom RAMP for {0}: seconds since start is {1}, setting value to {2}'.format(point.name, seconds_since_start, value_to_set))   
         for obj in Periodic.instances:
             if obj.params['periodic_step']:
                 obj.compute_value(seconds_since_start)
@@ -565,7 +576,7 @@ class Test:
         # Once new values set, let controller update outputs
         self.controller.wait(duration=0.0000001)
         
-        print("test condition finished")
+        logger.info("test condition finished")
 
     def evaluate_boolean_expression(self, operator, actual_value, expected_value, error_bound=0):
         '''Checks if a boolean expression is valid, and if so, if it is true or false.
@@ -656,7 +667,7 @@ class Test:
                     expected_value = op.computed_value 
                     if abs(expected_value - actual_val) > error_bound:
                         var_name = self.point_properties.loc[self.point_properties.index == key].name_in_test.values[0]
-                        print ("outside bounds for %s [or %s], actual value = %f, expected value = %f, bounds = %f"%(key, var_name, actual_val, expected_value, error_bound))
+                        logger.debug("outside bounds for %s [or %s], actual value = %f, expected value = %f, bounds = %f"%(key, var_name, actual_val, expected_value, error_bound))
                         return False
                     
                 elif "LAST" in expected_val:
@@ -668,7 +679,7 @@ class Test:
 
                     else:
                         var_name = self.point_properties.loc[self.point_properties.index == key].name_in_test.values[0]
-                        print("For variable %s [or %s], actual value = %f not %s expected value = %f"%(key, var_name, actual_val, operator, expected_val))
+                        logger.debug("For variable %s [or %s], actual value = %f not %s expected value = %f"%(key, var_name, actual_val, operator, expected_val))
                         return False
 
                 elif expected_val.startswith("="):
@@ -676,14 +687,14 @@ class Test:
                     expected_value = self.evaluate_expression(expression=expression)
                     if abs(expected_value - actual_val) > error_bound:
                         var_name = self.point_properties.loc[self.point_properties.index == key].name_in_test.values[0]
-                        print ("outside bounds for %s [or %s], actual value = %f, expected value = %f, bounds = %f" % (
+                        logger.debug("outside bounds for %s [or %s], actual value = %f, expected value = %f, bounds = %f" % (
                         key, var_name, actual_val, expected_value, error_bound))
                         return False
 
             else:
                 if abs(expected_val - actual_val) > error_bound:
                     var_name = self.point_properties.loc[self.point_properties.index == key].name_in_test.values[0]
-                    print ("outside bounds for %s [or %s], actual value = %f, expected value = %f, bounds = %f"%(key, var_name, actual_val, expected_val, error_bound))
+                    logger.debug("outside bounds for %s [or %s], actual value = %f, expected value = %f, bounds = %f"%(key, var_name, actual_val, expected_val, error_bound))
                     return False
 
         return True
@@ -692,7 +703,7 @@ class Test:
         original_expression = expression
         if expression.startswith("="):
             expression = expression[1:]        
-            print(f'Expression is {expression}')
+            logger.debug(f'Expression is {expression}')
         while expression.find(')') != -1:
             e_loc = expression.find(')')
             s_loc = expression[:e_loc].rfind('(')
@@ -779,7 +790,7 @@ class Test:
                 try:
                     float_value = float(expression)
                 except Exception as e:
-                    print("WARNING: cannot find variable to check %s"%expression)
+                    logger.error("WARNING: cannot find variable to check %s"%expression)
                 return float_value
 
 class StateOperation:
@@ -898,7 +909,7 @@ class Periodic(StateOperation):
         #import pdb; pdb.set_trace()
         value_to_set = self.test.evaluate_expression(expression=periodic_expression, current_variable = self.variable)
         var_name_in_test = self.test.point_properties.loc[self.variable].name_in_test
-        print("Periodic: Changing variable %s to %f" % (var_name_in_test, value_to_set))
+        logger.debug("Periodic: Changing variable %s to %f" % (var_name_in_test, value_to_set))
         self.computed_value = value_to_set
 
 class StateLessOperation:

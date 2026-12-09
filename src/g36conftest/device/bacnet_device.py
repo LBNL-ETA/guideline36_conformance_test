@@ -13,6 +13,8 @@ import threading
 from pathlib import Path
 import asyncio
 
+from .. Test import logger
+
 class BacnetDevice(BaseDevice):
     """
     Device implementation for BACnet-based testing.
@@ -67,7 +69,7 @@ class BacnetDevice(BaseDevice):
         # Start async process to write points
         async def _run_write():
             if self.bacnet is None:
-                print("BACnet connection not established")
+                logger.error("BACnet connection not established")
                 return
 
             # Write points
@@ -84,7 +86,7 @@ class BacnetDevice(BaseDevice):
                         try:
                             await self.bacnet._write(write_str)
                         except Exception as e:
-                            print(f"Error writing point {0}: {e}".format(point.name))
+                            raise Exception(f"Error writing point {0}: {e}".format(point.name))
 
         asyncio.run_coroutine_threadsafe(_run_write(), self._loop).result()
 
@@ -92,7 +94,7 @@ class BacnetDevice(BaseDevice):
         # Start async process to read points
         async def _run_read():
             if self.bacnet is None:
-                print("BACnet connection not established")
+                logger.error("BACnet connection not established")
                 return
 
             # Build argument for point reader
@@ -123,7 +125,7 @@ class BacnetDevice(BaseDevice):
                             value = res[r][0][1]
                             self._cache_point_value(point.name, value)
             except Exception as e:
-                print(f"Error reading points: {e}")
+                logger.error(f"Error reading points: {e}")
 
         asyncio.run_coroutine_threadsafe(_run_read(), self._loop).result()
 
@@ -132,7 +134,7 @@ class BacnetDevice(BaseDevice):
         try:
             # Use the network address from config
             self.bacnet = BAC0.start(ip=self.network_address)
-            print(f"BACnet connection established to {self.network_address}")
+            logger.info(f"BACnet connection established to {self.network_address}")
         except Exception as e:
             raise Exception(f"Error starting BACnet connection to to {self.network_address}: {e}")
             self.bacnet = None
@@ -270,7 +272,7 @@ class BacnetDevice(BaseDevice):
             try:
                 self._cache_point_value(point_name, value)
             except Exception as e:
-                print(f"Error setting {point_name}: {e}")
+                logger.error(f"Error setting {point_name}: {e}")
 
     def set_multiple_points(self, point_value_dict):
         """
@@ -286,7 +288,7 @@ class BacnetDevice(BaseDevice):
                 self.device[point_name] = value
                 self._cache_point_value(point_name, value)
             except Exception as e:
-                print(f"Error setting {point_name}: {e}")
+                logger.error(f"Error setting {point_name}: {e}")
 
     def get_current_variable_value(self, variable_name):
         """
@@ -328,16 +330,16 @@ class BacnetDevice(BaseDevice):
         s = time.time()
         self.run_write()
         write_time = time.time() - s
-        print('write time = {0}'.format(write_time))
+        logger.debug('write time = {0}'.format(write_time))
         sleep_time = max(duration - write_time*2,0)
         # Wait for controller to process
-        print('Waiting {0} seconds for controller to run...'.format(sleep_time))
+        logger.debug('Waiting {0} seconds for controller to run...'.format(sleep_time))
         time.sleep(sleep_time)
         # Read points from controller
         s = time.time()
         self.run_read()
         read_time = time.time() - s
-        print('read time = {0}'.format(read_time))
+        logger.debug('read time = {0}'.format(read_time))
 
     
     def get_current_time(self):
