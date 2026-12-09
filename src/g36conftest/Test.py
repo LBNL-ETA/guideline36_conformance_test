@@ -6,10 +6,8 @@ from .conversion.units import convert
 from .conversion.state import convert as _
 _convert_state = staticmethod(_); del _
 
-import sys
 from loguru import logger
 logger.remove()  # Remove the default handler
-logger.add(sys.stderr, level="INFO")  # Set minimum level to INFO
 #logger.debug("Debug details")
 #logger.info("App started")
 #logger.warning("not ideal")
@@ -66,6 +64,11 @@ class Test:
         # Initiate Device
         self.device_config = self.config["device"]
         device_type = self.device_config['type']
+
+        import sys
+        if 'logging' in self.config:
+            logger.add(sys.stderr, level=self.config['logging']['level'])
+
         
         # Import and instantiate appropriate device class
         if device_type == 'simulation':
