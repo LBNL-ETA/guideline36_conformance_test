@@ -68,6 +68,13 @@ class Test:
         import sys
         if 'logging' in self.config:
             logger.add(sys.stderr, level=self.config['logging']['level'])
+            if 'save_to_file' in self.config['logging']:
+                if self.config['logging']['save_to_file'] == True:
+                    _ = self.test_base_dir / self.test_type
+                    _ = Path(str(_)+'.log')
+                    if _.exists(): _.unlink()
+                    logger.add(_, level=self.config['logging']['level'])
+                    del _
 
         
         # Import and instantiate appropriate device class
