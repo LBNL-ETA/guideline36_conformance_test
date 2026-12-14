@@ -1,4 +1,4 @@
-import asyncio
+from .Test import logger
 
 def cli():
     import argparse
@@ -44,28 +44,27 @@ def cli():
     import time
     name = args.name or test_runner_config.get('name') or time.strftime("%Y%m%dT%H%M%S")
 
-    print(to_csv)
-    print(name)
+    logger.info(to_csv)
+    logger.info(name)
 
     if reset:
-        print("resetting points")
+        logger.info("resetting points")
         test.set_values(variable_value_dict=test.ip.iloc[1].to_dict())
         points = test.read_points()
         cool_loop_output = points['CoolLoopOut']
 
         while cool_loop_output != 0:
-            print("waiting for cooling loop output to drop to 0, current value = %f"%cool_loop_output)
+            logger.debug("waiting for cooling loop output to drop to 0, current value = %f"%cool_loop_output)
             time.sleep(3)
             points = test.read_points()
             cool_loop_output = points['CoolLoopOut']
 
-        print()
         test.print_points()
     elif output:
-        print("printing values")
+        logger.info("printing values")
         test.print_points()
     else:
-        # print("starting test; Current values=")
+        # logger.info("starting test; Current values=")
         # test.print_points()
         test.start_test(to_csv=to_csv, name=name)
 
@@ -85,7 +84,7 @@ def cli():
             except (    ImportError,        #  cant find a specific name
                         ModuleNotFoundError # module missing
                      ) as e:
-                print(
+                logger.error(
                     "[viz] viz.enabled is true but the viz extras are not "
                     "installed (streamlit/plotly missing). Install with "
                     "`pip install .[viz]` or run in the pixi `simulation`/"

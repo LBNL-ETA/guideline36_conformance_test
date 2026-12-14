@@ -12,7 +12,7 @@ import subprocess
 import time
 import pandas as pd
 from pathlib import Path
-
+from ..Test import logger
 
 class SimulationDevice(BaseDevice):
     """
@@ -206,7 +206,7 @@ class SimulationDevice(BaseDevice):
         """
         point = self.get_point(point_name)
         if point is None:
-            print(f"Warning: Point {point_name} not found")
+            logger.warning(f"Warning: Point {point_name} not found")
             return
         
         # Update cached value
@@ -407,24 +407,24 @@ class SimulationDevice(BaseDevice):
             f.write('getErrorString();')
         
         # Execute OpenModelica compilation with absolute path to script
-        print(f"Compiling FMU, artifacts will be in: {self.build_dir}")
+        logger.info(f"Compiling FMU, artifacts will be in: {self.build_dir}")
         # Run omc with cwd=build_dir so log file goes there
         process = subprocess.Popen(['omc', str(mos_script)], cwd=str(self.build_dir), )
         
         # Poll until completion
-        print(f'Waiting for OpenModelica to finish compiling {fmu_path}.')
+        logger.info(f'Waiting for OpenModelica to finish compiling {fmu_path}.')
         while process.poll() is None:
             time.sleep(1)
         assert(isinstance(process.returncode, int))
         if process.returncode != 0:
-            print('Compilation Error.')
+            logger.error('Compilation Error.')
             exit(process.returncode)
         # TODO: add more process check robustness. check stdout and stderr.
         # test case: mess up above paths.
         # process prints out errors but returncode=0
         
         # Move compiled FMU to expected location (simulation_files/ directory)
-        print(f'OpenModelica finished compiling {fmu_path}.')
+        logger.info(f'OpenModelica finished compiling {fmu_path}.')
 
     #todo: unit conversion to and from device units. do we need both directions during the test. dimensional ratio.
 

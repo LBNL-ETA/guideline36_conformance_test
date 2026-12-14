@@ -53,9 +53,9 @@ import numpy as np
 import copy
 import time
 import traceback
-import logging
 import os
 import array as a
+from ..Test import logger
 
 class Simcdl(object):
     '''Class that implements the test script model.
@@ -97,19 +97,8 @@ class Simcdl(object):
         name = 'copper-sv'
         fmt = '%(asctime)s UTC\t%(name)-20s%(levelname)s\t%(message)s'
         datefmt = '%m/%d/%Y %I:%M:%S %p'
-        formatter = logging.Formatter(fmt,datefmt)
-        
-        # Set log file path
-        if work_dir:
-            log_path = os.path.join(work_dir, '{0}.log'.format(name))
-        else:
-            log_path = '{0}.log'.format(name)
-        
-        logging.basicConfig(filename=log_path, filemode='w', level=10, format=fmt, datefmt=datefmt)
-        logger = logging.getLogger()
-        stream_handler = logging.StreamHandler()
-        stream_handler.setFormatter(formatter)
-        logger.addHandler(stream_handler)
+
+
         # Get fmu version and check is 2.0
         self.fmu_version = self.fmu.get_version()
         if self.fmu_version != '2.0':
@@ -322,7 +311,7 @@ class Simcdl(object):
                     payload = None
                     status = 400
                     message = "Unexpected input variable: {}.".format(key)
-                    logging.error(message)
+                    logger.error(message)
                     return status, message, payload
                 if (key != 'time' and (u[key] != None)):
                     try:
@@ -331,7 +320,7 @@ class Simcdl(object):
                         payload = None
                         status = 400
                         message = "Invalid value {} for input {}. Value must be a float, integer, or string able to be converted to a float, but is {}.".format(u[key], key, type(u[key]))
-                        logging.error(message)
+                        logger.error(message)
                         return status, message, payload
                     u_list.append(key)
                     u_trajectory = np.vstack((u_trajectory, value))
@@ -357,7 +346,7 @@ class Simcdl(object):
             # Advance start time
             self.start_time = self.final_time
             # Log and return
-            logging.info(message)
+            logger.info(message)
 
             return status, message, payload
         
@@ -366,7 +355,7 @@ class Simcdl(object):
             status = 500
             message = "Failed to advance simulation: {}.".format(res)
             payload = res
-            logging.error(message)
+            logger.error(message)
             
             return status, message, payload
 
@@ -408,13 +397,13 @@ class Simcdl(object):
             payload = None
             status = 400
             message = "Invalid value {} for parameter start_time. Value must be a float, integer, or string able to be converted to a float, but is {}.".format(start_time, type(start_time))
-            logging.error(message)
+            logger.error(message)
             return status, message, payload
         if start_time < 0:
             payload = None
             status = 400
             message = "Invalid value {} for parameter start_time. Value must not be negative.".format(start_time)
-            logging.error(message)
+            logger.error(message)
             return status, message, payload
         # Record initial testing time
         self.initial_time = start_time
@@ -434,7 +423,7 @@ class Simcdl(object):
         #     # Get full current state
         #     payload = self._get_full_current_state()
         #     message = "Test simulation initialized successfully to {0}s.".format(self.start_time)
-        #     logging.info(message)
+        #     logger.info(message)
 
         #     return status, message, payload
 
@@ -442,7 +431,7 @@ class Simcdl(object):
         #     payload = None
         #     status = 500
         #     message = "Failed to initialize test simulation: {}.".format(res)
-        #     logging.error(message)
+        #     logger.error(message)
 
         #     return status, message, payload
 
@@ -474,11 +463,11 @@ class Simcdl(object):
         payload = None
         try:
             payload = self.step
-            logging.info(message)
+            logger.info(message)
         except:
             status = 500
             message = "Failed to query the simulation step: {}".format(traceback.format_exc())
-            logging.error(message)
+            logger.error(message)
 
         return status, message, payload
 
@@ -513,13 +502,13 @@ class Simcdl(object):
             payload = None
             status = 400
             message = "Invalid value {} for parameter step. Value must be a float, integer, or string able to be converted to a float, but is {}.".format(step, type(step))
-            logging.error(message)
+            logger.error(message)
             return status, message, payload
         if step < 0:
             payload = None
             status = 400
             message = "Invalid value {} for parameter step. Value must not be negative.".format(step)
-            logging.error(message)
+            logger.error(message)
             return status, message, payload
         try:
             self.step = step
@@ -527,10 +516,10 @@ class Simcdl(object):
             payload = None
             status = 500
             message = "Failed to set the control step: {}".format(traceback.format_exc())
-            logging.error(message)
+            logger.error(message)
             return status, message, payload
         payload={'step':self.step}
-        logging.info(message)
+        logger.info(message)
 
         return status, message, payload
 
@@ -560,11 +549,11 @@ class Simcdl(object):
         payload = None
         try:
             payload = self.inputs_metadata
-            logging.info(message)
+            logger.info(message)
         except:
             status = 500
             message = "Failed to query the input list: {}".format(traceback.format_exc())
-            logging.error(message)
+            logger.error(message)
 
         return status, message, payload
 
@@ -594,11 +583,11 @@ class Simcdl(object):
         payload = None
         try:
             payload = self.outputs_metadata
-            logging.info(message)
+            logger.info(message)
         except:
             status = 500
             message = "Failed to query the measurement list: {}".format(traceback.format_exc())
-            logging.error(message)
+            logger.error(message)
 
         return status, message, payload
 
@@ -639,7 +628,7 @@ class Simcdl(object):
             payload = None
             status = 400
             message = "Invalid value {} for parameter start_time. Value must be a float, integer, or string able to be converted to a float, but is {}.".format(start_time, type(start_time))
-            logging.error(message)
+            logger.error(message)
             return status, message, payload
         try:
             final_time = float(final_time)
@@ -647,11 +636,11 @@ class Simcdl(object):
             payload = None
             status = 400
             message = "Invalid value {} for parameter final_time. Value must be a float, integer, or string able to be converted to a float, but is {}.".format(final_time, type(final_time))
-            logging.error(message)
+            logger.error(message)
             return status, message, payload
         if 'time' in point_names:
             message = 'The point "time" was included in the parameter point_names unnecessarily.'
-            logging.warning(message)
+            logger.warning(message)
             point_names.remove('time')  
         payload = {}
         try:
@@ -666,7 +655,7 @@ class Simcdl(object):
                 else:
                     status = 400
                     message = "Invalid point name {} in parameter point_names.  Check lists of available inputs, measurements, and parameters.".format(point_name)
-                    logging.error(message)
+                    logger.error(message)
                     return status, message, None
             if any(item in point_names for item in self.y_store.keys()):
                 payload['time'] = self.y_store['time']
@@ -711,7 +700,7 @@ class Simcdl(object):
         except:
             status = 500
             message = "Failed to query simulation results: {}".format(traceback.format_exc())
-            logging.error(message)
+            logger.error(message)
             return status, message, None
 
         if not isinstance(payload, (list, type(None))):
@@ -719,7 +708,7 @@ class Simcdl(object):
                 payload[key] = payload[key].tolist()
 
         message = "Queried results data successfully for point names {}.".format(point_names)
-        logging.info(message)
+        logger.info(message)
         return status, message, payload
     
     def save_fmu_state(self, filepath='fmu_state.bin'):
@@ -817,7 +806,7 @@ class Simcdl(object):
         status = 200
         message = "Queried the name of the test case successfully."
         payload = {'name': self.name}
-        logging.info(message)
+        logger.info(message)
 
         return status, message, payload
 
@@ -914,6 +903,6 @@ class Simcdl(object):
         status = 200
         payload = self.start_time
         message = "Queried the current simulation time successfully."
-        logging.info(message)
+        logger.info(message)
 
         return status, message, payload
