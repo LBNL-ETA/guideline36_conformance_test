@@ -17,7 +17,7 @@ publish = true
 [tool.pixi.package.build.backend]
 name = "pixi-build-python"
 [tool.pixi.package.host-dependencies]
-hatchling = "*" # seems redundant. why do i have to put this here?!
+hatchling = "*" # seems redundant.
 [build-system]
 requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
