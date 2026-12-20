@@ -3,12 +3,38 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
 
 import pandas as pd
 
 from .script import TestScript
+
+# Column-name prefixes used by the new (issue 72) CSV format.
+_IN_PREFIX = "in."
+_OUT_PREFIX = "out."
+_EXPECTED_PREFIX = "expected_out."
+
+
+@lru_cache(maxsize=8)
+def _load_raw_values(path_str: str, mtime: float) -> pd.DataFrame:
+    """Cache the parsed ``values.csv`` across ``RunHandle`` instances.
+
+    Keyed on ``(path, mtime)``: a rewrite of the same file (new mtime) is a
+    fresh key, so stale frames can't silently serve edited CSVs. The LRU
+    bound keeps memory sane when the user flips between many runs in one
+    session — the oldest frame is evicted once we're holding 8.
+
+    ``RunHandle`` previously cached on each instance, but ``list_runs``
+    rebuilds instances every Streamlit rerun, so that cache missed on every
+    rerun. This module-level cache survives rerun churn — both
+    ``load_values`` and ``load_expected_values`` derive their views from
+    the single cached frame without mutating it."""
+    df = pd.read_csv(path_str)
+    if "time" in df.columns:
+        df["time"] = pd.to_numeric(df["time"], errors="coerce")
+    return df
 
 
 @dataclass
@@ -46,9 +72,59 @@ class RunHandle:
     def key(self) -> str:
         return f"{self.test_type}/{self.run_name}"
 
+    def _read_raw(self) -> pd.DataFrame:
+        """Return the parsed ``values.csv`` via the module-level LRU cache.
+
+        ``load_values`` and ``load_expected_values`` both derive their views
+        from this shared frame; both apply only non-mutating ops
+        (rename/drop/column-select+copy) so the cached frame stays pristine.
+
+        See :func:`_load_raw_values` for the cache key (path, mtime) and the
+        rationale for caching at module scope rather than per-instance."""
+        return _load_raw_values(str(self.values_path), self.values_path.stat().st_mtime)
+
     def load_values(self) -> pd.DataFrame:
-        """Time-series of inputs+outputs. Preserves duplicate timestamps."""
-        return pd.read_csv(self.values_path)
+        """Time-series of inputs+outputs. Preserves duplicate timestamps.
+
+        For new-format CSVs (issue 72) the ``in.`` / ``out.`` prefixes are
+        stripped so downstream code sees the same bare short-names it has
+        always seen; the ``expected_out.`` columns are dropped from this
+        view and surfaced separately through :meth:`load_expected_values`.
+        """
+        df = self._read_raw()
+        if any(c.startswith(_IN_PREFIX) or c.startswith(_OUT_PREFIX) for c in df.columns):
+            rename: dict[str, str] = {}
+            drop: list[str] = []
+            for c in df.columns:
+                if c.startswith(_IN_PREFIX):
+                    rename[c] = c[len(_IN_PREFIX):]
+                elif c.startswith(_OUT_PREFIX):
+                    rename[c] = c[len(_OUT_PREFIX):]
+                elif c.startswith(_EXPECTED_PREFIX):
+                    drop.append(c)
+            df = df.rename(columns=rename).drop(columns=drop, errors="ignore")
+        return df
+
+    def load_expected_values(self) -> Optional[pd.DataFrame]:
+        """Return the per-timestep expected outputs recorded in new-format
+        CSVs, or ``None`` for old-format CSVs (viz falls back to the Excel
+        script in that case). Columns are the stripped short names,
+        time-aligned with :meth:`load_values`.
+
+        When the runner also annotated each row with ``test_block`` and
+        ``test_step`` columns (issue 60), those are passed through so
+        callers can look up a step's expected values by explicit label —
+        more reliable than time-based filtering when ``test_times.csv``'s
+        microsecond rounding puts adjacent step boundaries on the same
+        timestamp (zero-duration steps in particular)."""
+        df = self._read_raw()
+        cols = [c for c in df.columns if c.startswith(_EXPECTED_PREFIX)]
+        if not cols:
+            return None
+        passthrough = [c for c in ("time", "test_block", "test_step") if c in df.columns]
+        out = df[passthrough + cols].copy()
+        out = out.rename(columns={c: c[len(_EXPECTED_PREFIX):] for c in cols})
+        return out
 
     def load_test_times(self) -> Optional[pd.DataFrame]:
         if not self.test_times_path:

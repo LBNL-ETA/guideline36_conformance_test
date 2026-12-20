@@ -78,6 +78,7 @@ class Test:
     def init_test_sequence(self, filename, ip_header, cond_header, op_header, point_prop):
         self.test_df = pd.read_excel(self.test_scripts_dir / filename, index_col=0, header=None)
         self.step_labels = self._extract_step_labels(df = self.test_df)
+        self.step_blocks, self.step_step_nums = self._extract_step_blocks(df = self.test_df)
         self.ip = self.format_excel_df(df=self.test_df.loc[ip_header:cond_header].iloc[1:-1], point_prop=point_prop)
         self.cond = self.format_excel_df(df=self.test_df.loc[cond_header:op_header].iloc[1:-1], is_cond_df=True, point_prop=point_prop)
         self.op = self.format_excel_df(df=self.test_df.loc[op_header:].iloc[1:], point_prop=point_prop)
@@ -85,6 +86,7 @@ class Test:
 
         self.current_step = None
         self.step_outputs = {}
+        self.current_expected_op = {}
     
     def _extract_step_labels(self, df):
         """Search the DataFrame for 'Test Block' and 'Test Step' cell values,
@@ -168,9 +170,87 @@ class Test:
             label = self.step_labels[step_num - 1]
         else:
             label = f"step{step_num}"
-        
+
         return label
-    
+
+    def _extract_step_blocks(self, df):
+        """Search the DataFrame for 'Test Block' and 'Test Step' cell values and
+        return two parallel lists giving each step's block name and its step-number-within-block.
+
+        This is a sibling of self._extract_step_labels() that keeps that method's return value
+        unchanged while surfacing the block/step components needed for start_block gating and
+        per-row CSV annotation.
+
+        Parameters
+        ----------
+        df: DataFrame
+            Pandas DataFrame used to derive block/step components.
+
+        Returns
+        -------
+        step_blocks: list
+            List where step_blocks[i-1] is the block name (as string) for test step i, or None
+            if the test script has no "Test Block" row.
+        step_step_nums: list
+            List where step_step_nums[i-1] is the step number within its block (as int when
+            representable, else the raw value) for test step i, or None if unavailable.
+        """
+
+        test_block_vals = None
+        test_step_vals = None
+
+        for idx in df.index:
+            row = df.loc[idx]
+            if isinstance(row, pd.DataFrame):
+                row = row.iloc[0]
+            row_list = row.tolist()
+            row_str_list = [str(v) for v in row_list if pd.notna(v)]
+
+            if "Test Block" in row_str_list:
+                pos = next(i for i, v in enumerate(row_list) if str(v) == "Test Block")
+                test_block_vals = [v for v in row_list[pos + 1:] if pd.notna(v)]
+
+            if "Test Step" in row_str_list:
+                pos = next(i for i, v in enumerate(row_list) if str(v) == "Test Step")
+                test_step_vals = [v for v in row_list[pos + 1:] if pd.notna(v)]
+
+        if test_block_vals is None and "Test Block" in df.index:
+            test_block_vals = df.loc["Test Block"].dropna().tolist()
+        if test_step_vals is None and "Test Step" in df.index:
+            test_step_vals = df.loc["Test Step"].dropna().tolist()
+
+        step_blocks = []
+        step_step_nums = []
+
+        if test_step_vals:
+            n = len(test_step_vals)
+            for i in range(n):
+                if test_block_vals and i < len(test_block_vals):
+                    step_blocks.append(str(test_block_vals[i]))
+                else:
+                    step_blocks.append(None)
+                s = test_step_vals[i]
+                s_val = int(s) if isinstance(s, float) else s
+                try:
+                    s_val = int(s_val)
+                except (TypeError, ValueError):
+                    pass
+                step_step_nums.append(s_val)
+
+        return step_blocks, step_step_nums
+
+    def _get_step_block(self, step_num):
+        """Block name for a 1-indexed test step, or None if not derivable."""
+        if self.step_blocks and (step_num - 1) < len(self.step_blocks):
+            return self.step_blocks[step_num - 1]
+        return None
+
+    def _get_step_step_num(self, step_num):
+        """Step-number-within-block for a 1-indexed test step, or None."""
+        if self.step_step_nums and (step_num - 1) < len(self.step_step_nums):
+            return self.step_step_nums[step_num - 1]
+        return None
+
     def format_excel_df(self, df, is_cond_df=False, point_prop=None):
         df_new = df.reset_index().drop([0], axis=1)
         cols = ['step%d' % i for i in range(len(df_new.columns) - 2)]
@@ -274,6 +354,48 @@ class Test:
             points[var_name_in_test] = value
         return points
 
+    def _resolve_expected_outputs(self, expected_op_dict):
+        """Resolve raw expected-output cells into values suitable for CSV logging.
+
+        Numeric literals -> float. Inequalities like ">=70" keep the operator
+        as a string so the viz can still render one-sided tolerance arrows.
+        ANY / unresolvable / empty -> NaN. INTERPOLATE, =<expr>, and LAST
+        resolve to a float using the same helpers assert_output uses.
+        """
+        resolved = {}
+        for key, val in expected_op_dict.items():
+            if isinstance(val, str):
+                s = val.strip()
+                if not s or "ANY" in s:
+                    resolved[key] = math.nan
+                    continue
+                m = re.match(r"^\s*(>=|<=|>|<)\s*([-+]?\d+(?:\.\d+)?)\s*$", s)
+                if m:
+                    resolved[key] = f"{m.group(1)}{m.group(2)}"
+                    continue
+                try:
+                    if "INTERPOLATE(" in s:
+                        op = InterpolateOperation(raw_string=s, test_obj=self, variable=key)
+                        op.get_parameter_dict()
+                        op.compute_value()
+                        resolved[key] = float(op.computed_value)
+                    elif "LAST" in s:
+                        prev_step = self.step_outputs.get(self.current_step - 1 if self.current_step else 0, {})
+                        resolved[key] = float(prev_step.get(key, math.nan))
+                    elif s.startswith("="):
+                        resolved[key] = float(self.evaluate_expression(expression=s[1:]))
+                    else:
+                        resolved[key] = float(s)
+                except Exception:
+                    resolved[key] = math.nan
+            else:
+                try:
+                    v = float(val)
+                    resolved[key] = math.nan if math.isnan(v) else v
+                except (TypeError, ValueError):
+                    resolved[key] = math.nan
+        return resolved
+
     def print_points(self, to_csv=False, name=None):
         points = self.read_points()
         for k in sorted(points):
@@ -284,17 +406,56 @@ class Test:
             # Create output directory if it doesn't exist
             output_dir = self.results_dir / f"run_{name}"
             output_dir.mkdir(parents=True, exist_ok=True)
-            
+
             file = output_dir / f"{name}_values.csv"
+
+            # Classify logged points by whether they appear in the test's
+            # input or output block. Columns in self.ip / self.op are
+            # primary keys from point_properties; read_points() keys the
+            # value dict by name_in_test (the short name), so bridge both
+            # sides through point_properties.
+            def _short(pk):
+                return self.point_properties.loc[pk].name_in_test
+
+            input_shorts = sorted(
+                _short(pk) for pk in self.ip.columns if pk in self.point_properties.index
+            )
+            output_shorts = sorted(
+                _short(pk) for pk in self.op.columns if pk in self.point_properties.index
+            )
+            short_to_pkey = {_short(pk): pk for pk in self.point_properties.index}
+
             if not file.exists():
                 fp = open(file, "w")
-                column_names = 'time,' + ','.join(list(points.keys())) + '\n'
-                fp.write(column_names)
+                # Annotate each row with the current test block and step so
+                # visualization tooling can demarcate step boundaries even when a step
+                # terminates early via a variable-based condition.
+                header_parts = ["time", "test_block", "test_step"]
+                header_parts += [f"in.{s}" for s in input_shorts]
+                header_parts += [f"out.{s}" for s in output_shorts]
+                header_parts += [f"expected_out.{s}" for s in output_shorts]
+                fp.write(",".join(header_parts) + "\n")
             else:
                 fp = open(file, "a")
             timestamp = str(self.controller.get_current_time())
-            values = timestamp+','+','.join([str(value) for value in points.values()])+'\n'
-            fp.write(values)
+            # Look up block/step for the current step; fall back to empty strings when
+            # current_step is None (e.g., --reset or --output modes call this method too).
+            if self.current_step is not None:
+                blk = self._get_step_block(self.current_step)
+                sn = self._get_step_step_num(self.current_step)
+                blk_str = "" if blk is None else str(blk)
+                sn_str = "" if sn is None else str(sn)
+            else:
+                blk_str = ""
+                sn_str = ""
+            row = [timestamp, blk_str, sn_str]
+            row += [str(points.get(s, "")) for s in input_shorts]
+            row += [str(points.get(s, "")) for s in output_shorts]
+            row += [
+                str(self.current_expected_op.get(short_to_pkey.get(s), ""))
+                for s in output_shorts
+            ]
+            fp.write(",".join(row) + "\n")
 
     def save_test_times(self, to_csv=False, name=None, step=None, st=None, et=None, duration=None):
         if to_csv:
@@ -326,6 +487,10 @@ class Test:
             expected_op = self.op.iloc[i].to_dict()
 
             self.set_values(variable_value_dict=ip)
+            # Resolve the step's expected outputs once (at step start) so
+            # every CSV row inside the step records the same value, which
+            # is what the visualizer plots per the issue 72 requirements.
+            self.current_expected_op = self._resolve_expected_outputs(expected_op)
             print("Successfully set input values=================================")
             print()
 

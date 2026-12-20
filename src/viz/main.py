@@ -24,9 +24,9 @@ from viz.data.discover import (
     resolved_device_type,
 )
 from viz.data.pointmap import load_pointmap
-from viz.data.run import RunHandle
+from viz.data.run import RunHandle, _block_prefix
 from viz.data.script import TestScript, load_test_script
-from viz.plots.passfail import build_pass_fail_ribbon
+from viz.plots.passfail import build_pass_fail_ribbon, full_x_range
 from viz.plots.timeseries import build_timeseries
 from viz.utils.deviation import per_step_deviation
 
@@ -51,16 +51,6 @@ def _cached_load_script(
     )
 
 
-@st.cache_data(show_spinner=False)
-def _cached_load_values(csv_path: str, mtime: float) -> pd.DataFrame:
-    return pd.read_csv(csv_path)
-
-
-def _values_for(run: RunHandle) -> pd.DataFrame:
-    p = run.values_path
-    return _cached_load_values(str(p), p.stat().st_mtime)
-
-
 def _parse_argv() -> dict:
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("--run", default=None)
@@ -78,20 +68,20 @@ def _preselected_run_dir(argv: dict) -> Optional[Path]:
     return p if p.exists() else None
 
 
-def _label_option(short: str, long_name: Optional[str], use_long: bool) -> str:
+def _label_option(
+    short: str, long_name: Optional[str], use_long: bool, prefix: str = ""
+) -> str:
+    """Build the user-visible label for a variable.
+
+    ``prefix`` is the new-format CSV column prefix (``"in."`` / ``"out."``)
+    the user asked to keep visible. It is attached to the short name so the
+    sidebar and the plot legend show the same string that appears in the
+    CSV header, even though the underlying frame has had the prefix stripped
+    for the internal lookups."""
+    disp = f"{prefix}{short}" if prefix else short
     if use_long and long_name:
-        return f"{long_name} ({short})"
-    return short
-
-
-def _block_prefix(label: str) -> str:
-    prefix = ""
-    for ch in label:
-        if ch.isalpha():
-            prefix += ch
-        else:
-            break
-    return prefix
+        return f"{long_name} ({disp})"
+    return disp
 
 
 def _grouped_by_test_type(runs: list[RunHandle]) -> OrderedDict[str, list[RunHandle]]:
@@ -113,10 +103,18 @@ def _pick_run_sidebar(runs: list[RunHandle], preselect_key: Optional[str]) -> Ru
     ``selected_run_key`` via ``on_change`` — no follow-up button press
     needed to activate a selection made in a non-current group.
     """
-    if "selected_run_key" not in st.session_state or (
-        preselect_key and st.session_state.selected_run_key != preselect_key
-    ):
+    # Preselect is a one-shot seed, not a per-rerun override. Once we've
+    # applied a given preselect_key, we remember it; the sidebar radio's
+    # on_change callback is then free to move selected_run_key around
+    # without being yanked back here. A new preselect_key (e.g. the user
+    # changed ``?run=`` in the URL) replaces the remembered one and seeds
+    # once more.
+    if "selected_run_key" not in st.session_state:
         st.session_state.selected_run_key = preselect_key or runs[0].key
+        st.session_state._run_preselect_applied = preselect_key
+    elif preselect_key and st.session_state.get("_run_preselect_applied") != preselect_key:
+        st.session_state.selected_run_key = preselect_key
+        st.session_state._run_preselect_applied = preselect_key
 
     groups = _grouped_by_test_type(runs)
     st.markdown("### Run")
@@ -223,7 +221,15 @@ def _pick_block_or_step_filter(windows) -> tuple[str, Optional[str]]:
 
 def main() -> None:
     argv = _parse_argv()
-    project_root = Path(argv["project_root"]) if argv.get("project_root") else find_project_root()
+    preselect = _preselected_run_dir(argv)
+    # When the user launches with ``--run <path>`` from a working directory
+    # outside the project, walk up from the preselected run to find the
+    # enclosing ``conformance_tests/`` rather than from cwd — otherwise
+    # ``list_runs`` globs the wrong tree and returns nothing.
+    if argv.get("project_root"):
+        project_root = Path(argv["project_root"])
+    else:
+        project_root = find_project_root(preselect)
 
     runs = list_runs(project_root)
     if not runs:
@@ -234,7 +240,6 @@ def main() -> None:
         )
         return
 
-    preselect = _preselected_run_dir(argv)
     preselect_key = None
     if preselect:
         for r in runs:
@@ -267,11 +272,24 @@ def main() -> None:
             options=["Both inputs and outputs", "Inputs only", "Outputs only"],
             index=2,
         )
+        x_mode_label = st.radio(
+            "X-axis",
+            options=["Time (seconds)", "Evenly spaced (per step)"],
+            index=0,
+            help=(
+                "Time mode plots real elapsed seconds; a long dwell step "
+                "visually dominates a short settle step. Evenly-spaced "
+                "gives every step the same width — easier to compare "
+                "steps and read short-duration ones. The pass/fail ribbon "
+                "above the plot follows the same x-axis."
+            ),
+        )
+        x_mode = "steps" if x_mode_label.startswith("Evenly") else "time"
         use_long = st.checkbox("Show long names", value=False)
 
         filter_choice = _pick_block_or_step_filter(windows)
 
-    values_cols = set(_values_for(run).columns)
+    values_cols = set(run.load_values().columns)
     input_names = [c for c in script.inputs.columns if c in values_cols]
     output_names = [c for c in script.outputs.columns if c in values_cols]
 
@@ -282,10 +300,13 @@ def main() -> None:
     else:
         available = input_names + output_names
 
-    label_map = {
-        s: _label_option(s, pointmap["long_name"].get(s) if s in pointmap.index else None, use_long)
-        for s in available
-    }
+    input_set = set(input_names)
+    output_set = set(output_names)
+    label_map = {}
+    for s in available:
+        prefix = "in." if s in input_set else ("out." if s in output_set else "")
+        long_name = pointmap["long_name"].get(s) if s in pointmap.index else None
+        label_map[s] = _label_option(s, long_name, use_long, prefix)
 
     default_vars = output_names[:3] if output_names else input_names[:3]
 
@@ -323,8 +344,20 @@ def main() -> None:
 
     _render_header(run, script, windows)
 
+    ribbon_windows = filtered_windows or windows
+    # The ribbon must span exactly the same x-range as the plot drawn
+    # beneath it so each pass/fail cell sits above the step it describes.
+    # In steps mode both figures reset the index at 1 — compute the range
+    # from the ribbon's own windows; in time mode respect the filter.
+    if x_mode == "steps":
+        ribbon_x_range = full_x_range(ribbon_windows, "steps")
+    else:
+        ribbon_x_range = time_range or full_x_range(ribbon_windows, "time")
+
+    # Both ribbon and time-series use container width so their plot-area
+    # pixel bounds match (same margins + same width -> aligned columns).
     st.plotly_chart(
-        build_pass_fail_ribbon(filtered_windows or windows),
+        build_pass_fail_ribbon(ribbon_windows, x_mode=x_mode, x_range=ribbon_x_range),
         use_container_width=True,
         config={"displayModeBar": False},
     )
@@ -340,8 +373,24 @@ def main() -> None:
             time_range=time_range,
             pointmap=pointmap,
             isolate=isolate_vars,
+            x_mode=x_mode,
         )
-        st.plotly_chart(fig, use_container_width=True)
+        st.plotly_chart(
+            fig,
+            use_container_width=True,
+            config={"scrollZoom": True},
+        )
+        st.caption(
+            "Thin grey vertical lines mark step boundaries. "
+            "Heavier dark lines mark a block change (e.g. AA → BB). "
+            "Alternating faint grey bands separate each step. "
+            "Red shading marks a step where an output failed, and a red "
+            "diamond at the step's end labels the actual (failing) value. "
+            "Expected values appear as ⊗ markers with vertical tolerance "
+            "error bars at each step's end. "
+            "The pass/fail ribbon above the plot colors each step by its "
+            "status (green = pass, red = fail, grey = not checked)."
+        )
 
     with st.expander("Per-step deviation table", expanded=False):
         dev = per_step_deviation(run, script, windows)

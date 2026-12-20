@@ -48,12 +48,20 @@ def load_pointmap(path: Union[str, Path]) -> pd.DataFrame:
         except ValueError:
             return None
 
+    # Tolerance is kept for reference only (the runner uses per-step
+    # tolerances from the Excel test script), so a point map that omits
+    # the column is still usable — fall back to None for every row.
+    if "Tolerance" in df.columns:
+        tolerance = [_to_float(v) for v in df["Tolerance"].values]
+    else:
+        tolerance = [None] * len(df)
+
     out = pd.DataFrame(
         {
             "long_name": df["Long Name"].astype(str).str.strip().values,
             "kind": kind.values,
             "unit": df["Unit"].astype(str).str.strip().replace({"": None}).values,
-            "tolerance": [_to_float(v) for v in df["Tolerance"].values],
+            "tolerance": tolerance,
         },
         index=df["Variable Name"].astype(str).str.strip().values,
     )

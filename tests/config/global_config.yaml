@@ -16,7 +16,7 @@
 # Specify which conformance test to run
 # This must match a directory name in conformance_tests/
 # Examples: vav_rh, generic_thermal_zone, ahu, etc.
-test_type: foo
+test_type: vav_rh
 
 # -----------------------------------------------------------------------------
 # Device Type Selection

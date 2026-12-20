@@ -21,6 +21,7 @@ the time-series view to disambiguate.
 from __future__ import annotations
 
 import math
+import re
 from typing import Optional
 
 import numpy as np
@@ -28,6 +29,9 @@ import pandas as pd
 
 from ..data.run import RunHandle, StepWindow
 from ..data.script import TestScript
+
+_INEQ_RE = re.compile(r"^\s*(>=|<=|>|<)\s*([-+]?\d+(?:\.\d+)?)\s*$")
+_STEP_LABEL_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 
 
 def per_step_deviation(
@@ -42,6 +46,7 @@ def per_step_deviation(
     ``passed``, ``note``.
     """
     values = run.load_values()
+    expected_values = run.load_expected_values()
     windows = windows or run.step_windows(script)
 
     output_names = [c for c in script.outputs.columns if c in values.columns]
@@ -56,7 +61,6 @@ def per_step_deviation(
             expected_row = pd.Series({name: np.nan for name in output_names})
 
         for name in output_names:
-            expected_raw = expected_row.get(name)
             tol = float(script.tolerances.get(name, math.nan))
             actual = actuals.get(name, math.nan)
 
@@ -64,24 +68,47 @@ def per_step_deviation(
             note = ""
             passed: Optional[bool] = None
 
-            if not w.checked:
-                expected = _try_float(expected_raw)
-                note = "not checked (init step)"
-            elif isinstance(expected_raw, str):
-                s = expected_raw.strip()
-                if "ANY" in s:
-                    expected = None
-                    passed = True
-                    note = "expected = ANY"
-                elif "LAST" in s or s.startswith("="):
-                    expected = None
-                    note = "expression (see test script)"
+            # New-format CSVs record the already-resolved expected value
+            # (and operator for inequalities) per timestep. When present,
+            # use that instead of re-parsing the Excel script.
+            if expected_values is not None and name in expected_values.columns:
+                csv_raw = _expected_from_csv(expected_values, w, name)
+                if not w.checked:
+                    expected = _try_float(_strip_operator(csv_raw))
+                    note = "not checked (init step)"
+                elif isinstance(csv_raw, str) and _INEQ_RE.match(csv_raw.strip()):
+                    m = _INEQ_RE.match(csv_raw.strip())
+                    op, thresh = m.group(1), float(m.group(2))
+                    expected = thresh
+                    passed = _compare_inequality(actual, thresh, op, tol)
+                    note = f"inequality {op}"
                 else:
-                    expected = _try_float(s)
-                    passed = _compare(actual, expected, tol)
+                    expected = _try_float(csv_raw)
+                    if expected is None:
+                        passed = True
+                        note = "expected = ANY"
+                    else:
+                        passed = _compare(actual, expected, tol)
             else:
-                expected = _try_float(expected_raw)
-                passed = _compare(actual, expected, tol)
+                expected_raw = expected_row.get(name)
+                if not w.checked:
+                    expected = _try_float(expected_raw)
+                    note = "not checked (init step)"
+                elif isinstance(expected_raw, str):
+                    s = expected_raw.strip()
+                    if "ANY" in s:
+                        expected = None
+                        passed = True
+                        note = "expected = ANY"
+                    elif "LAST" in s or s.startswith("="):
+                        expected = None
+                        note = "expression (see test script)"
+                    else:
+                        expected = _try_float(s)
+                        passed = _compare(actual, expected, tol)
+                else:
+                    expected = _try_float(expected_raw)
+                    passed = _compare(actual, expected, tol)
 
             deviation: Optional[float]
             normalized: Optional[float]
@@ -183,6 +210,67 @@ def _compare(actual, expected, tolerance) -> Optional[bool]:
     if t is None:
         t = 0.0
     return abs(e - a) <= t
+
+
+def _compare_inequality(actual, threshold, op, tolerance) -> Optional[bool]:
+    """Pass/fail for one-sided expectations like ">=70". Mirrors the viz's
+    tolerance geometry: closed side extended by ``tolerance``, open side
+    unbounded."""
+    a = _try_float(actual)
+    t = _try_float(tolerance) or 0.0
+    if a is None:
+        return None
+    if op == ">=":
+        return a >= threshold - t
+    if op == ">":
+        return a > threshold - t
+    if op == "<=":
+        return a <= threshold + t
+    if op == "<":
+        return a < threshold + t
+    return None
+
+
+def _strip_operator(raw) -> Optional[str]:
+    """Drop a leading inequality operator from a CSV cell so numeric
+    comparisons work for the init-step rendering."""
+    if not isinstance(raw, str):
+        return raw
+    m = _INEQ_RE.match(raw.strip())
+    if m:
+        return m.group(2)
+    return raw
+
+
+def _expected_from_csv(expected_values: pd.DataFrame, w: StepWindow, name: str):
+    """Pick the step's expected value from new-format CSV columns.
+
+    Prefers an exact label match on the ``test_block`` / ``test_step``
+    columns (issue 60) because that resolves zero-duration and
+    rounded-boundary steps correctly; falls back to a time-window filter
+    when those columns are absent. See the symmetric helper in
+    ``timeseries._expected_from_csv`` for the detailed rationale.
+    """
+    if "test_block" in expected_values.columns and "test_step" in expected_values.columns:
+        m = _STEP_LABEL_RE.match(w.label)
+        if m:
+            block, step_in_block = m.group(1), int(m.group(2))
+            step_nums = pd.to_numeric(expected_values["test_step"], errors="coerce")
+            sub = expected_values[
+                (expected_values["test_block"].astype(str) == block)
+                & (step_nums == step_in_block)
+            ]
+            if sub.empty:
+                return math.nan
+            return sub.iloc[0][name]
+
+    sub = expected_values[
+        (expected_values["time"] >= w.t_start + 1e-5)
+        & (expected_values["time"] <= w.t_end + 1e-6)
+    ]
+    if sub.empty:
+        return math.nan
+    return sub.iloc[0][name]
 
 
 def _isnan(v) -> bool:
