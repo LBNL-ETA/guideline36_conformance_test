@@ -37,6 +37,18 @@ def _load_raw_values(path_str: str, mtime: float) -> pd.DataFrame:
     return df
 
 
+@lru_cache(maxsize=8)
+def _load_raw_test_times(path_str: str, mtime: float) -> pd.DataFrame:
+    """Cache the parsed ``test_times.csv`` across ``RunHandle`` instances.
+
+    The file is tiny, but ``load_test_times`` is called repeatedly inside a
+    single Streamlit rerun (``overall_passed`` + ``total_duration_minutes`` +
+    ``step_windows``, plus any downstream re-invocation) — one shared read
+    per rerun is cheaper than three. See :func:`_load_raw_values` for the
+    ``(path, mtime)`` key rationale."""
+    return pd.read_csv(path_str)
+
+
 @dataclass
 class StepWindow:
     """Time window and pass/fail status for one test step."""
@@ -129,7 +141,9 @@ class RunHandle:
     def load_test_times(self) -> Optional[pd.DataFrame]:
         if not self.test_times_path:
             return None
-        return pd.read_csv(self.test_times_path)
+        return _load_raw_test_times(
+            str(self.test_times_path), self.test_times_path.stat().st_mtime
+        )
 
     def overall_passed(self) -> Optional[bool]:
         """Return True if the runner logged completion (step=999); False if it

@@ -64,7 +64,16 @@ def per_step_deviation(
             tol = float(script.tolerances.get(name, math.nan))
             actual = actuals.get(name, math.nan)
 
-            expected: Optional[float]
+            # ``expected`` is the value shown in the deviation table — it may
+            # be a float (normal case) or a string like ">=70" (inequality
+            # case, kept literal so the user sees the operator directly in
+            # the column). ``expected_num`` is the numeric value used for
+            # deviation / normalized computation: it equals ``expected`` for
+            # the normal case and the inequality threshold for the inequality
+            # case. Keeping them separate lets the column render honestly
+            # without losing the arithmetic.
+            expected = None
+            expected_num: Optional[float] = None
             note = ""
             passed: Optional[bool] = None
 
@@ -75,15 +84,18 @@ def per_step_deviation(
                 csv_raw = _expected_from_csv(expected_values, w, name)
                 if not w.checked:
                     expected = _try_float(_strip_operator(csv_raw))
+                    expected_num = expected
                     note = "not checked (init step)"
                 elif isinstance(csv_raw, str) and _INEQ_RE.match(csv_raw.strip()):
                     m = _INEQ_RE.match(csv_raw.strip())
                     op, thresh = m.group(1), float(m.group(2))
-                    expected = thresh
+                    expected = csv_raw.strip()
+                    expected_num = thresh
                     passed = _compare_inequality(actual, thresh, op, tol)
                     note = f"inequality {op}"
                 else:
                     expected = _try_float(csv_raw)
+                    expected_num = expected
                     if expected is None:
                         passed = True
                         note = "expected = ANY"
@@ -93,30 +105,36 @@ def per_step_deviation(
                 expected_raw = expected_row.get(name)
                 if not w.checked:
                     expected = _try_float(expected_raw)
+                    expected_num = expected
                     note = "not checked (init step)"
                 elif isinstance(expected_raw, str):
                     s = expected_raw.strip()
                     if "ANY" in s:
-                        expected = None
                         passed = True
                         note = "expected = ANY"
                     elif "LAST" in s or s.startswith("="):
-                        expected = None
                         note = "expression (see test script)"
                     else:
                         expected = _try_float(s)
+                        expected_num = expected
                         passed = _compare(actual, expected, tol)
                 else:
                     expected = _try_float(expected_raw)
+                    expected_num = expected
                     passed = _compare(actual, expected, tol)
 
             deviation: Optional[float]
             normalized: Optional[float]
-            if expected is None or actual is None or _isnan(actual) or _isnan(expected):
+            if (
+                expected_num is None
+                or actual is None
+                or _isnan(actual)
+                or _isnan(expected_num)
+            ):
                 deviation = None
                 normalized = None
             else:
-                deviation = float(actual) - float(expected)
+                deviation = float(actual) - float(expected_num)
                 if tol and not _isnan(tol) and tol > 0:
                     normalized = abs(deviation) / tol
                 else:
